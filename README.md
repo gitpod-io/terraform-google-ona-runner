@@ -23,12 +23,12 @@ for setup instructions, configuration options, and troubleshooting.
 
 ## Requirements
 
-The root module requires Terraform 1.11+, Google and Google Beta providers 7.6+
-(below 8.0), and TLS provider 4.4+ (below 5.0). These versions support write-only
-certificate keys and ephemeral Secret Manager reads for internal runner TLS.
+The root module requires Terraform 1.11+, Google and Google Beta providers 8.12+
+(below 9.0), and TLS provider 4.4+ (below 5.0). Google provider 8 supports the explicit
+post-quantum key exchange policy used by the external runner load balancer.
 
 When upgrading an existing deployment, review the
-[Google provider 7 upgrade guide](https://registry.terraform.io/providers/hashicorp/google/latest/docs/guides/version_7_upgrade)
+[Google provider 8 upgrade guide](https://registry.terraform.io/providers/hashicorp/google/latest/docs/guides/version_8_upgrade)
 and inspect a plan before applying. Keep the deployment's provider lockfile
 and update it intentionally with `terraform init -upgrade`.
 
