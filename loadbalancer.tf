@@ -148,12 +148,20 @@ resource "google_certificate_manager_certificate_map_entry" "proxy_wildcard_cert
 }
 
 # SSL target proxy for TLS termination at load balancer (external only)
+resource "google_compute_ssl_policy" "proxy" {
+  count                     = !var.restrict_ingress && var.loadbalancer_type == "external" ? 1 : 0
+  name                      = "${var.runner_name}-proxy-tls"
+  project                   = var.project_id
+  post_quantum_key_exchange = "ENABLED"
+}
+
 resource "google_compute_target_ssl_proxy" "proxy" {
   count           = !var.restrict_ingress && var.loadbalancer_type == "external" ? 1 : 0
   name            = "${var.runner_name}-proxy-ssl"
   project         = var.project_id
   backend_service = google_compute_backend_service.proxy[0].id
   certificate_map = "//certificatemanager.googleapis.com/projects/${var.project_id}/locations/global/certificateMaps/${google_certificate_manager_certificate_map.proxy_cert_map[0].name}"
+  ssl_policy      = google_compute_ssl_policy.proxy[0].self_link
 }
 
 # TCP target proxy for HTTP traffic (port 80) - external only
