@@ -90,6 +90,14 @@ override_resource {
   }
 }
 
+override_resource {
+  target          = google_compute_ssl_policy.proxy[0]
+  override_during = plan
+  values = {
+    self_link = "https://www.googleapis.com/compute/v1/projects/runner-project/global/sslPolicies/test-runner-proxy-tls"
+  }
+}
+
 run "disabled_by_default" {
   command = plan
 
@@ -120,6 +128,9 @@ run "disabled_by_default" {
       length(google_compute_region_instance_group_manager.proxy) == 1 &&
       length(google_compute_region_autoscaler.proxy) == 1 &&
       length(google_compute_backend_service.proxy) == 1 &&
+      length(google_compute_ssl_policy.proxy) == 1 &&
+      one(google_compute_ssl_policy.proxy).post_quantum_key_exchange == "ENABLED" &&
+      one(google_compute_target_ssl_proxy.proxy).ssl_policy == one(google_compute_ssl_policy.proxy).self_link &&
       length(null_resource.health_validation_external) == 1 &&
       length(null_resource.health_validation_restricted) == 0 &&
       contains(one([for rule in google_compute_firewall.deny_environments_to_services.deny : rule if rule.protocol == "tcp"]).ports, "4430") &&
@@ -201,6 +212,7 @@ run "private_runner_addresses" {
       length(google_compute_backend_service.proxy) == 0 &&
       length(google_compute_backend_service.proxy_http) == 0 &&
       length(google_compute_region_backend_service.proxy_internal) == 0 &&
+      length(google_compute_ssl_policy.proxy) == 0 &&
       length(google_compute_global_forwarding_rule.https) == 0 &&
       length(google_compute_global_forwarding_rule.http) == 0 &&
       length(google_compute_forwarding_rule.https_internal) == 0 &&

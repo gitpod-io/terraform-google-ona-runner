@@ -46,7 +46,7 @@ jobs:
       run: |
         python3 tests/test_internal_runner_tls.py
         internal_tls_google_version=$(terraform version -json | python3 -c 'import json, sys; print(json.load(sys.stdin)["provider_selections"]["registry.terraform.io/hashicorp/google"])')
-        if [ "$internal_tls_google_version" != "7.6.0" ]; then
+        if [ "$internal_tls_google_version" != "8.12.0" ]; then
           python3 tests/test_internal_runner_tls.py --google-provider-version "$internal_tls_google_version"
         fi
 
