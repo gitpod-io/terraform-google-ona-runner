@@ -425,23 +425,26 @@ run "invalid_endpoint_version" {
   expect_failures = [var.internal_runner_endpoint_version]
 }
 
-run "internal_lb_proxy_source_ranges_unset" {
+run "internal_lb_proxy_null_preserves_legacy_ingress" {
   command = plan
 
   variables {
-    loadbalancer_type       = "internal"
-    routable_subnet_name    = "frontend-subnet"
-    certificate_secret_id   = "projects/runner-project/secrets/test-cert"
-    certificate_secret_read = false
+    loadbalancer_type               = "internal"
+    routable_subnet_name            = "frontend-subnet"
+    certificate_secret_id           = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read         = false
+    internal_lb_proxy_source_ranges = null
   }
 
   assert {
     condition = (
       length(google_compute_firewall.internal_lb_to_proxy) == 0 &&
+      length(google_compute_firewall.runner_internal_traffic) == 1 &&
+      length(google_compute_firewall.proxy_web_traffic) == 1 &&
       one(google_compute_firewall.runner_internal_traffic).source_ranges == toset(["0.0.0.0/0"]) &&
       one(google_compute_firewall.proxy_web_traffic).source_ranges == toset(["0.0.0.0/0"])
     )
-    error_message = "Leaving the input unset must preserve both legacy rules and add no new rules."
+    error_message = "A null CIDR input must preserve both legacy wildcard ingress rules and add no scoped rules."
   }
 }
 
