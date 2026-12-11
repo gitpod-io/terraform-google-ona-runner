@@ -218,7 +218,9 @@ run "private_runner_addresses" {
       length(google_compute_forwarding_rule.https_internal) == 0 &&
       length(google_compute_firewall.allow_proxy_to_environments) == 0 &&
       length(google_compute_firewall.allow_proxy_to_runner_backend) == 0 &&
+      length(google_compute_firewall.runner_internal_traffic) == 0 &&
       length(google_compute_firewall.proxy_web_traffic) == 0 &&
+      length(google_compute_firewall.internal_lb_to_proxy) == 0 &&
       length(google_secret_manager_secret_iam_member.proxy_metrics_access) == 0 &&
       length(google_storage_bucket_iam_member.proxy_vm_runner_assets_access) == 0 &&
       length(null_resource.health_validation_external) == 0 &&
@@ -421,4 +423,135 @@ run "invalid_endpoint_version" {
   }
 
   expect_failures = [var.internal_runner_endpoint_version]
+}
+
+run "internal_lb_proxy_source_ranges_unset" {
+  command = plan
+
+  variables {
+    loadbalancer_type       = "internal"
+    routable_subnet_name    = "frontend-subnet"
+    certificate_secret_id   = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read = false
+  }
+
+  assert {
+    condition = (
+      length(google_compute_firewall.internal_lb_to_proxy) == 0 &&
+      one(google_compute_firewall.runner_internal_traffic).source_ranges == toset(["0.0.0.0/0"]) &&
+      one(google_compute_firewall.proxy_web_traffic).source_ranges == toset(["0.0.0.0/0"])
+    )
+    error_message = "Leaving the input unset must preserve both legacy rules and add no new rules."
+  }
+}
+
+run "internal_lb_proxy_single_cidr" {
+  command = plan
+
+  variables {
+    loadbalancer_type               = "internal"
+    routable_subnet_name            = "frontend-subnet"
+    certificate_secret_id           = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read         = false
+    internal_lb_proxy_source_ranges = ["10.20.4.0/26"]
+  }
+
+  assert {
+    condition = (
+      length(google_compute_firewall.internal_lb_to_proxy) == 1 &&
+      one(values(google_compute_firewall.internal_lb_to_proxy)).source_ranges == toset(["10.20.4.0/26"]) &&
+      length(google_compute_firewall.runner_internal_traffic) == 0 &&
+      length(google_compute_firewall.proxy_web_traffic) == 0
+    )
+    error_message = "One CIDR must create one scoped rule and suppress both wildcard rules."
+  }
+
+  assert {
+    condition = (
+      one(google_compute_forwarding_rule.https_internal).port_range == "443" &&
+      !coalesce(one(google_compute_forwarding_rule.https_internal).allow_global_access, false) &&
+      length(google_compute_region_backend_service.proxy_internal) == 1 &&
+      length(google_compute_region_instance_group_manager.proxy) == 1 &&
+      length(google_compute_firewall.allow_proxy_to_runner_backend) == 1 &&
+      length(google_compute_firewall.proxy_health_check) == 1 &&
+      contains(google_compute_firewall.runner_health_check.source_ranges, "35.191.0.0/16")
+    )
+    error_message = "Scoped ingress must preserve the internal load balancer, proxy-to-runner access, and probe rules."
+  }
+}
+
+run "internal_lb_proxy_multiple_cidrs" {
+  command = plan
+
+  variables {
+    loadbalancer_type               = "internal"
+    routable_subnet_name            = "frontend-subnet"
+    certificate_secret_id           = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read         = false
+    internal_lb_proxy_source_ranges = ["10.20.4.0/26", "10.20.5.0/26", "10.20.6.0/26"]
+  }
+
+  assert {
+    condition = (
+      length(google_compute_firewall.internal_lb_to_proxy) == 3 &&
+      toset(keys(google_compute_firewall.internal_lb_to_proxy)) == toset(var.internal_lb_proxy_source_ranges) &&
+      alltrue([
+        for cidr, rule in google_compute_firewall.internal_lb_to_proxy :
+        rule.direction == "INGRESS" &&
+        toset(rule.source_ranges) == toset([cidr]) &&
+        toset(rule.target_tags) == toset(["gitpod-proxy"]) &&
+        one(rule.allow).protocol == "tcp" &&
+        toset(one(rule.allow).ports) == toset(["8443"])
+      ]) &&
+      length(google_compute_firewall.runner_internal_traffic) == 0 &&
+      length(google_compute_firewall.proxy_web_traffic) == 0
+    )
+    error_message = "Each distinct CIDR must have its own proxy-only TCP 8443 ingress rule, with no legacy wildcard rules."
+  }
+}
+
+run "internal_lb_proxy_rejects_empty_ranges" {
+  command = plan
+
+  variables {
+    loadbalancer_type               = "internal"
+    routable_subnet_name            = "frontend-subnet"
+    internal_lb_proxy_source_ranges = []
+  }
+
+  expect_failures = [var.internal_lb_proxy_source_ranges]
+}
+
+run "internal_lb_proxy_rejects_wildcard_range" {
+  command = plan
+
+  variables {
+    loadbalancer_type               = "internal"
+    routable_subnet_name            = "frontend-subnet"
+    internal_lb_proxy_source_ranges = ["0.0.0.0/0"]
+  }
+
+  expect_failures = [var.internal_lb_proxy_source_ranges]
+}
+
+run "internal_lb_proxy_rejects_external_load_balancer" {
+  command = plan
+
+  variables {
+    internal_lb_proxy_source_ranges = ["10.20.4.0/26"]
+  }
+
+  expect_failures = [var.internal_lb_proxy_source_ranges]
+}
+
+run "internal_lb_proxy_rejects_restricted_ingress" {
+  command = plan
+
+  variables {
+    loadbalancer_type               = "internal"
+    restrict_ingress                = true
+    internal_lb_proxy_source_ranges = ["10.20.4.0/26"]
+  }
+
+  expect_failures = [var.internal_lb_proxy_source_ranges]
 }

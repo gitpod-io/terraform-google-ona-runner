@@ -280,6 +280,25 @@ variable "routable_subnet_name" {
   default     = ""
 }
 
+variable "internal_lb_proxy_source_ranges" {
+  description = "IPv4 CIDRs of the internal load balancer's proxy-only subnets. Set to remove the legacy wildcard runner and proxy ingress rules and scope load balancer backend ingress to these CIDRs. Null preserves existing behavior."
+  type        = set(string)
+  default     = null
+
+  validation {
+    condition = var.internal_lb_proxy_source_ranges == null ? true : (
+      length(var.internal_lb_proxy_source_ranges) > 0 &&
+      alltrue([for cidr in var.internal_lb_proxy_source_ranges : try(cidrnetmask(cidr) != "0.0.0.0", false)])
+    )
+    error_message = "internal_lb_proxy_source_ranges must be null or contain one or more IPv4 CIDRs with a prefix length greater than zero."
+  }
+
+  validation {
+    condition     = var.internal_lb_proxy_source_ranges == null || (var.loadbalancer_type == "internal" && !var.restrict_ingress)
+    error_message = "internal_lb_proxy_source_ranges can only be set when loadbalancer_type is internal and restrict_ingress is false."
+  }
+}
+
 variable "create_cmek" {
   description = "Create KMS keyring and key for CMEK encryption. When true, creates and manages KMS resources automatically."
   type        = bool

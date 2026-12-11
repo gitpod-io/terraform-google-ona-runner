@@ -223,11 +223,12 @@ resource "google_compute_firewall" "runner_health_check" {
   target_tags = ["allow-health-check", "lb-health-check"]
 }
 
-# Firewall rule to allow service traffic to runner instances.
+# Legacy firewall rule to allow service traffic to runner instances.
+# With scoped internal LB ingress, the tagged proxy and probe rules suffice.
 # SSH (22) is intentionally excluded — runner-to-environment SSH uses
 # tag-based rules, and operator SSH should go through IAP (35.235.240.0/20).
 resource "google_compute_firewall" "runner_internal_traffic" {
-  count = var.restrict_ingress ? 0 : 1
+  count = var.restrict_ingress || var.internal_lb_proxy_source_ranges != null ? 0 : 1
 
   name    = "${var.runner_name}-internal-traffic"
   network = var.vpc_name
@@ -343,10 +344,10 @@ resource "google_compute_firewall" "proxy_health_check" {
   target_tags   = ["gitpod-proxy"]
 }
 
-# Firewall rule to allow HTTP/HTTPS traffic to proxy instances.
+# Legacy firewall rule to allow HTTP/HTTPS traffic to proxy instances.
 # SSH (22) is intentionally excluded — operator SSH should go through IAP.
 resource "google_compute_firewall" "proxy_web_traffic" {
-  count = var.restrict_ingress ? 0 : 1
+  count = var.restrict_ingress || var.internal_lb_proxy_source_ranges != null ? 0 : 1
 
   name    = "${var.runner_name}-proxy-web-traffic"
   network = var.vpc_name
@@ -360,6 +361,26 @@ resource "google_compute_firewall" "proxy_web_traffic" {
   }
 
   source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["gitpod-proxy"]
+}
+
+# The internal TCP load balancer connects to the HTTPS backend from its
+# proxy-only subnet. Health check sources are allowed by separate rules.
+resource "google_compute_firewall" "internal_lb_to_proxy" {
+  for_each = coalesce(var.internal_lb_proxy_source_ranges, toset([]))
+
+  name        = "${var.runner_name}-internal-lb-proxy-${substr(sha256(each.key), 0, 12)}"
+  network     = var.vpc_name
+  project     = local.vpc_project_id
+  direction   = "INGRESS"
+  description = "Allow internal load balancer traffic from a proxy-only subnet"
+
+  allow {
+    protocol = "tcp"
+    ports    = ["8443"]
+  }
+
+  source_ranges = [each.key]
   target_tags   = ["gitpod-proxy"]
 }
 
