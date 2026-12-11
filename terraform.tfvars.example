@@ -15,6 +15,7 @@ certificate_id     = "projects/your-project/locations/global/certificates/your-c
 # Optional variables to setup internal loadbalancer
 # loadbalancer_type = "internal" # or internal
 # routable_subnet_name = "your-existing-subnet-name"
+# disable_permissive_backend_ingress = true
 # certificate_secret_id = "/projects/project-number/secrets/cert" # certificate should be imported as a GCP secretsmanager resource
 
 
