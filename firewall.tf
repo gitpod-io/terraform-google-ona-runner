@@ -2,6 +2,25 @@
 # Firewall rules for proper environment isolation
 # These rules are created after proxy deployment to avoid circular dependencies
 
+locals {
+  scoped_backend_ingress = var.disable_permissive_backend_ingress && var.loadbalancer_type == "internal" && !var.restrict_ingress
+  internal_lb_vpc_path   = "projects/${local.vpc_project_id}/global/networks/${var.vpc_name}"
+  internal_lb_proxy_cidrs = local.scoped_backend_ingress ? toset([
+    for subnet in data.google_compute_subnetworks.internal_lb_proxies[0].subnetworks :
+    subnet.ip_cidr_range
+    if subnet.network == local.internal_lb_vpc_path || endswith(subnet.network, "/${local.internal_lb_vpc_path}")
+  ]) : toset([])
+}
+
+data "google_compute_subnetworks" "internal_lb_proxies" {
+  count = local.scoped_backend_ingress ? 1 : 0
+
+  project = local.vpc_project_id
+  region  = var.region
+  # Include the active and backup ranges so both work during subnet migration.
+  filter = "purpose = REGIONAL_MANAGED_PROXY"
+}
+
 # Firewall rule for proxy to environments communication
 resource "google_compute_firewall" "allow_proxy_to_environments" {
   count = var.restrict_ingress ? 0 : 1
@@ -223,12 +242,12 @@ resource "google_compute_firewall" "runner_health_check" {
   target_tags = ["allow-health-check", "lb-health-check"]
 }
 
-# Legacy firewall rule to allow service traffic to runner instances.
-# With scoped internal LB ingress, the tagged proxy and probe rules suffice.
+# Legacy rule. Internal load balancers only target proxy VMs;
+# runners already have separate proxy and probe rules.
 # SSH (22) is intentionally excluded — runner-to-environment SSH uses
 # tag-based rules, and operator SSH should go through IAP (35.235.240.0/20).
 resource "google_compute_firewall" "runner_internal_traffic" {
-  count = var.restrict_ingress || var.internal_lb_proxy_source_ranges != null ? 0 : 1
+  count = var.restrict_ingress || local.scoped_backend_ingress ? 0 : 1
 
   name    = "${var.runner_name}-internal-traffic"
   network = var.vpc_name
@@ -344,44 +363,35 @@ resource "google_compute_firewall" "proxy_health_check" {
   target_tags   = ["gitpod-proxy"]
 }
 
-# Legacy firewall rule to allow HTTP/HTTPS traffic to proxy instances.
+# Allow proxy web traffic. The internal TCP load balancer opens connections
+# from the proxy-only subnet to the HTTPS backend, not the HTTP backend.
 # SSH (22) is intentionally excluded — operator SSH should go through IAP.
 resource "google_compute_firewall" "proxy_web_traffic" {
-  count = var.restrict_ingress || var.internal_lb_proxy_source_ranges != null ? 0 : 1
+  count = var.restrict_ingress ? 0 : 1
 
   name    = "${var.runner_name}-proxy-web-traffic"
   network = var.vpc_name
   project = local.vpc_project_id
 
-  description = "Allow HTTP/HTTPS traffic to proxy instances (SSH excluded — use IAP)"
+  description = local.scoped_backend_ingress ? "Allow internal load balancer traffic from managed proxy subnets" : "Allow HTTP/HTTPS traffic to proxy instances (SSH excluded — use IAP)"
 
   allow {
     protocol = "tcp"
-    ports    = ["8080", "8443"]
+    ports    = local.scoped_backend_ingress ? ["8443"] : ["8080", "8443"]
   }
 
-  source_ranges = ["0.0.0.0/0"]
+  source_ranges = local.scoped_backend_ingress ? local.internal_lb_proxy_cidrs : toset(["0.0.0.0/0"])
   target_tags   = ["gitpod-proxy"]
-}
 
-# The internal TCP load balancer connects to the HTTPS backend from its
-# proxy-only subnet. Health check sources are allowed by separate rules.
-resource "google_compute_firewall" "internal_lb_to_proxy" {
-  for_each = coalesce(var.internal_lb_proxy_source_ranges, toset([]))
-
-  name        = "${var.runner_name}-internal-lb-proxy-${substr(sha256(each.key), 0, 12)}"
-  network     = var.vpc_name
-  project     = local.vpc_project_id
-  direction   = "INGRESS"
-  description = "Allow internal load balancer traffic from a proxy-only subnet"
-
-  allow {
-    protocol = "tcp"
-    ports    = ["8443"]
+  lifecycle {
+    precondition {
+      condition = !local.scoped_backend_ingress || (
+        length(local.internal_lb_proxy_cidrs) > 0 &&
+        alltrue([for cidr in local.internal_lb_proxy_cidrs : try(cidrnetmask(cidr) != "0.0.0.0", false)])
+      )
+      error_message = "The internal load balancer requires a REGIONAL_MANAGED_PROXY subnet with a non-wildcard IPv4 CIDR in the configured VPC and region."
+    }
   }
-
-  source_ranges = [each.key]
-  target_tags   = ["gitpod-proxy"]
 }
 
 # Allow IAP TCP forwarding to proxy instances for operator SSH access

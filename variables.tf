@@ -280,22 +280,15 @@ variable "routable_subnet_name" {
   default     = ""
 }
 
-variable "internal_lb_proxy_source_ranges" {
-  description = "IPv4 CIDRs of the internal load balancer's proxy-only subnets. Set to remove the legacy wildcard runner and proxy ingress rules and scope load balancer backend ingress to these CIDRs. Null preserves existing behavior."
-  type        = set(string)
-  default     = null
+variable "disable_permissive_backend_ingress" {
+  description = "Replace wildcard backend ingress with access from the managed proxy-only subnets. Only supported with an internal load balancer and restrict_ingress set to false."
+  type        = bool
+  default     = false
+  nullable    = false
 
   validation {
-    condition = var.internal_lb_proxy_source_ranges == null ? true : (
-      length(var.internal_lb_proxy_source_ranges) > 0 &&
-      alltrue([for cidr in var.internal_lb_proxy_source_ranges : try(cidrnetmask(cidr) != "0.0.0.0", false)])
-    )
-    error_message = "internal_lb_proxy_source_ranges must be null or contain one or more IPv4 CIDRs with a prefix length greater than zero."
-  }
-
-  validation {
-    condition     = var.internal_lb_proxy_source_ranges == null || (var.loadbalancer_type == "internal" && !var.restrict_ingress)
-    error_message = "internal_lb_proxy_source_ranges can only be set when loadbalancer_type is internal and restrict_ingress is false."
+    condition     = !var.disable_permissive_backend_ingress || (var.loadbalancer_type == "internal" && !var.restrict_ingress)
+    error_message = "disable_permissive_backend_ingress can only be enabled when loadbalancer_type is internal and restrict_ingress is false."
   }
 }
 

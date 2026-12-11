@@ -42,33 +42,39 @@ for changed requirements, configuration updates, and resource-address migrations
 The [`runner-with-networking`](./examples/runner-with-networking/) example
 provides a full infrastructure setup including VPC, DNS, and certificates.
 
-## Scope internal load balancer backend ingress
+## Disable permissive backend ingress
 
-Use `internal_lb_proxy_source_ranges` to remove the legacy wildcard runner and
-proxy ingress rules without disabling the internal load balancer or proxy:
+For deployments using an internal load balancer, enable:
 
 ```hcl
-loadbalancer_type               = "internal"
-internal_lb_proxy_source_ranges = ["10.20.4.0/26"]
+loadbalancer_type                  = "internal"
+disable_permissive_backend_ingress = true
 ```
 
-Use the actual IPv4 CIDRs of the load balancer's
-[proxy-only subnets](https://docs.cloud.google.com/load-balancing/docs/tcp/internal-proxy#proxy-only-subnet),
-not the frontend subnet (`routable_subnet_name`) or client networks. Supply
-one or more CIDRs known at plan time. Terraform creates one ingress rule per
-distinct CIDR for TCP `8443` on proxy VMs. The existing proxy-to-runner and
-health-check rules are unchanged. Leaving this input unset preserves existing
-behavior. It can't be used in external load-balancer mode or with
-`restrict_ingress = true`.
+The flag defaults to `false`, which preserves existing ingress rules. It cannot
+be enabled with an external load balancer or with `restrict_ingress = true`.
 
-This setting controls **load balancer → proxy VM** traffic. To limit
+When enabled, the module looks up the
+[regional managed proxy-only subnets](https://docs.cloud.google.com/load-balancing/docs/tcp/internal-proxy#proxy-only-subnet)
+in the configured VPC and region and allows their IPv4 CIDRs to reach proxy VMs
+on TCP `8443`. The lookup includes the backup subnet during migration. It does
+not use the frontend subnet
+(`routable_subnet_name`) or client networks. The Terraform deployer needs
+`compute.subnetworks.list` in the VPC project (the host project for Shared VPC).
+Provision the proxy-only subnet before using the module, or declare a dependency
+if the same configuration creates it. If discovery finds no usable CIDR,
+Terraform fails rather than falling back to wildcard ingress.
+
+The flag also omits the legacy wildcard runner ingress rule and retains the
+existing proxy-to-runner and health-check rules. External load balancer and egress
+rules are unchanged. This controls **load balancer → proxy VM** traffic. To limit
 **client → load balancer** traffic, configure a separate
 [regional firewall policy for the forwarding rule](https://docs.cloud.google.com/firewall/docs/regional-network-app-lb).
-For an existing deployment, validate the firewall rule replacement and backend
-health in a non-production environment before applying the change. If the
-transition must be uninterrupted, stage equivalent temporary scoped rules
-before replacing the legacy rules, then remove the temporary rules after
-verifying backend health.
+Other firewall rules and policies for the VPC still apply.
+
+For an existing deployment, check that the plan narrows the proxy firewall rule
+in place and removes the wildcard runner rule. Validate backend health and
+application access in a non-production environment before applying the change.
 
 ## Restricted ingress
 
