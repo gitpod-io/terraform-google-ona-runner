@@ -541,6 +541,7 @@ run "internal_lb_proxy_rejects_external_load_balancer" {
   command = plan
 
   variables {
+    loadbalancer_type               = "external"
     internal_lb_proxy_source_ranges = ["10.20.4.0/26"]
   }
 
