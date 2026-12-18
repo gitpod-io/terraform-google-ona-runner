@@ -218,7 +218,9 @@ run "private_runner_addresses" {
       length(google_compute_forwarding_rule.https_internal) == 0 &&
       length(google_compute_firewall.allow_proxy_to_environments) == 0 &&
       length(google_compute_firewall.allow_proxy_to_runner_backend) == 0 &&
+      length(google_compute_firewall.runner_internal_traffic) == 0 &&
       length(google_compute_firewall.proxy_web_traffic) == 0 &&
+      length(data.google_compute_subnetworks.internal_lb_proxies) == 0 &&
       length(google_secret_manager_secret_iam_member.proxy_metrics_access) == 0 &&
       length(google_storage_bucket_iam_member.proxy_vm_runner_assets_access) == 0 &&
       length(null_resource.health_validation_external) == 0 &&
@@ -421,4 +423,176 @@ run "invalid_endpoint_version" {
   }
 
   expect_failures = [var.internal_runner_endpoint_version]
+}
+
+run "external_load_balancer_keeps_legacy_ingress" {
+  command = plan
+
+  variables {
+    loadbalancer_type                  = "external"
+    disable_permissive_backend_ingress = false
+  }
+
+  assert {
+    condition = (
+      length(data.google_compute_subnetworks.internal_lb_proxies) == 0 &&
+      one(google_compute_firewall.runner_internal_traffic).source_ranges == toset(["0.0.0.0/0"]) &&
+      one(google_compute_firewall.proxy_web_traffic).source_ranges == toset(["0.0.0.0/0"]) &&
+      toset(one(one(google_compute_firewall.proxy_web_traffic).allow).ports) == toset(["8080", "8443"])
+    )
+    error_message = "External mode must retain the legacy ingress rules without looking up proxy-only subnets."
+  }
+}
+
+run "internal_load_balancer_keeps_legacy_ingress_by_default" {
+  command = plan
+
+  variables {
+    loadbalancer_type       = "internal"
+    routable_subnet_name    = "frontend-subnet"
+    certificate_secret_id   = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read = false
+  }
+
+  assert {
+    condition = (
+      length(data.google_compute_subnetworks.internal_lb_proxies) == 0 &&
+      one(google_compute_firewall.runner_internal_traffic).source_ranges == toset(["0.0.0.0/0"]) &&
+      one(google_compute_firewall.proxy_web_traffic).source_ranges == toset(["0.0.0.0/0"])
+    )
+    error_message = "Omitting the opt-in flag must preserve both legacy ingress rules in private mode."
+  }
+}
+
+run "internal_load_balancer_discovers_proxy_subnet" {
+  command = plan
+
+  variables {
+    loadbalancer_type                  = "internal"
+    routable_subnet_name               = "frontend-subnet"
+    certificate_secret_id              = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read            = false
+    disable_permissive_backend_ingress = true
+  }
+
+  override_data {
+    target = data.google_compute_subnetworks.internal_lb_proxies[0]
+    values = {
+      subnetworks = [{
+        network       = "https://www.googleapis.com/compute/v1/projects/runner-project/global/networks/runner-vpc"
+        ip_cidr_range = "10.20.4.0/26"
+      }]
+    }
+  }
+
+  assert {
+    condition = (
+      one(data.google_compute_subnetworks.internal_lb_proxies).project == "runner-project" &&
+      one(data.google_compute_subnetworks.internal_lb_proxies).region == "us-central1" &&
+      one(data.google_compute_subnetworks.internal_lb_proxies).filter == "purpose = REGIONAL_MANAGED_PROXY" &&
+      one(google_compute_firewall.proxy_web_traffic).name == "test-runner-proxy-web-traffic" &&
+      one(google_compute_firewall.proxy_web_traffic).source_ranges == toset(["10.20.4.0/26"]) &&
+      toset(one(one(google_compute_firewall.proxy_web_traffic).allow).ports) == toset(["8443"]) &&
+      length(google_compute_firewall.runner_internal_traffic) == 0
+    )
+    error_message = "The private proxy rule must use the discovered subnet for TCP 8443, without wildcard runner ingress."
+  }
+
+  assert {
+    condition = (
+      one(google_compute_forwarding_rule.https_internal).port_range == "443" &&
+      !coalesce(one(google_compute_forwarding_rule.https_internal).allow_global_access, false) &&
+      length(google_compute_region_backend_service.proxy_internal) == 1 &&
+      length(google_compute_region_instance_group_manager.proxy) == 1 &&
+      length(google_compute_firewall.allow_proxy_to_runner_backend) == 1 &&
+      length(google_compute_firewall.proxy_health_check) == 1 &&
+      contains(google_compute_firewall.runner_health_check.source_ranges, "35.191.0.0/16")
+    )
+    error_message = "Narrowing ingress must preserve the private load balancer, proxy-to-runner access, and health checks."
+  }
+}
+
+run "internal_load_balancer_keeps_both_shared_vpc_proxy_subnets" {
+  command = plan
+
+  variables {
+    loadbalancer_type                  = "internal"
+    vpc_project_id                     = "network-host"
+    routable_subnet_name               = "frontend-subnet"
+    certificate_secret_id              = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read            = false
+    disable_permissive_backend_ingress = true
+  }
+
+  override_data {
+    target = data.google_compute_subnetworks.internal_lb_proxies[0]
+    values = {
+      subnetworks = [
+        {
+          network       = "https://www.googleapis.com/compute/v1/projects/network-host/global/networks/runner-vpc"
+          ip_cidr_range = "10.20.4.0/26"
+        },
+        {
+          network       = "projects/network-host/global/networks/runner-vpc"
+          ip_cidr_range = "10.20.5.0/26"
+        },
+        {
+          network       = "https://www.googleapis.com/compute/v1/projects/network-host/global/networks/another-vpc"
+          ip_cidr_range = "10.20.6.0/26"
+        },
+      ]
+    }
+  }
+
+  assert {
+    condition = (
+      one(data.google_compute_subnetworks.internal_lb_proxies).project == "network-host" &&
+      one(google_compute_firewall.proxy_web_traffic).project == "network-host" &&
+      one(google_compute_firewall.proxy_web_traffic).source_ranges == toset(["10.20.4.0/26", "10.20.5.0/26"]) &&
+      length(google_compute_firewall.runner_internal_traffic) == 0
+    )
+    error_message = "The private rule must use both managed proxy ranges in the configured Shared VPC and ignore other networks."
+  }
+}
+
+run "internal_load_balancer_rejects_missing_proxy_subnet" {
+  command = plan
+
+  variables {
+    loadbalancer_type                  = "internal"
+    routable_subnet_name               = "frontend-subnet"
+    certificate_secret_id              = "projects/runner-project/secrets/test-cert"
+    certificate_secret_read            = false
+    disable_permissive_backend_ingress = true
+  }
+
+  override_data {
+    target = data.google_compute_subnetworks.internal_lb_proxies[0]
+    values = { subnetworks = [] }
+  }
+
+  expect_failures = [google_compute_firewall.proxy_web_traffic[0]]
+}
+
+run "external_load_balancer_rejects_private_ingress_flag" {
+  command = plan
+
+  variables {
+    loadbalancer_type                  = "external"
+    disable_permissive_backend_ingress = true
+  }
+
+  expect_failures = [var.disable_permissive_backend_ingress]
+}
+
+run "restricted_runner_rejects_private_ingress_flag" {
+  command = plan
+
+  variables {
+    loadbalancer_type                  = "internal"
+    restrict_ingress                   = true
+    disable_permissive_backend_ingress = true
+  }
+
+  expect_failures = [var.disable_permissive_backend_ingress]
 }

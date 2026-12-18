@@ -280,6 +280,18 @@ variable "routable_subnet_name" {
   default     = ""
 }
 
+variable "disable_permissive_backend_ingress" {
+  description = "Replace wildcard backend ingress with access from the managed proxy-only subnets. Only supported with an internal load balancer and restrict_ingress set to false."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.disable_permissive_backend_ingress || (var.loadbalancer_type == "internal" && !var.restrict_ingress)
+    error_message = "disable_permissive_backend_ingress can only be enabled when loadbalancer_type is internal and restrict_ingress is false."
+  }
+}
+
 variable "create_cmek" {
   description = "Create KMS keyring and key for CMEK encryption. When true, creates and manages KMS resources automatically."
   type        = bool

@@ -42,6 +42,26 @@ for changed requirements, configuration updates, and resource-address migrations
 The [`runner-with-networking`](./examples/runner-with-networking/) example
 provides a full infrastructure setup including VPC, DNS, and certificates.
 
+## Disable permissive backend ingress
+
+For an internal load balancer:
+
+```hcl
+loadbalancer_type                  = "internal"
+disable_permissive_backend_ingress = true
+```
+
+The flag defaults to `false` and is valid only for an internal load balancer with
+`restrict_ingress = false`. It replaces wildcard backend ingress with TCP `8443`
+access to proxy VMs from the discovered
+[proxy-only subnet CIDRs](https://docs.cloud.google.com/load-balancing/docs/tcp/internal-proxy#proxy-only-subnet).
+Health checks, frontend access, and egress are unchanged. Terraform fails if no
+usable proxy-only subnet is found.
+
+The deployer needs `compute.subnetworks.list` in the VPC project (the host project
+for Shared VPC). If Terraform also creates the proxy-only subnet, declare a
+dependency so discovery runs after it exists.
+
 ## Restricted ingress
 
 The [`restricted-runner`](./modules/restricted-runner/) wrapper enables
